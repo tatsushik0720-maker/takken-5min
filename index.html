@@ -191,7 +191,17 @@ main{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;paddin
   padding:11px 18px;border-radius:12px;font-size:15px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:50;max-width:88%;text-align:center}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 .notice{background:var(--soft);border-radius:14px;padding:12px 14px;margin-bottom:12px;font-size:14px;line-height:1.55;display:flex;gap:10px;align-items:center}
-.notice button{color:var(--tint);font-weight:700;white-space:nowrap;min-height:40px}
+.notice button{color:var(--tint);font-weight:700;white-space:nowrap;min-height:44px;min-width:44px;padding:0 4px}
+.notice.col{flex-direction:column;align-items:stretch;gap:6px}
+.notice.col b{font-size:15px}
+.notice ol{margin:2px 0 0;padding-left:1.3em}
+.notice .acts{display:flex;justify-content:flex-end;gap:18px}
+.notice .acts .sub{color:var(--sub);font-weight:500}
+.switch{-webkit-appearance:none;appearance:none;flex:none;width:51px;height:31px;border-radius:16px;background:var(--fill);position:relative;margin:0;transition:background .2s;cursor:pointer}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.2);transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+.switch:checked{background:#34c759}
+.switch:checked::after{transform:translateX(20px)}
+.switch:disabled{opacity:.5}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 <style>
@@ -249,7 +259,7 @@ function addDays(s,n){const [y,m,d]=s.split("-").map(Number);return ymd(new Date
 const isDate = s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s);
 
 /* ---------- 保存 ---------- */
-function blank(){return {v:1,theme:"auto",perDay:5,prog:{},days:{},sess:null,doneDate:"",lastBackup:0,since:Date.now()};}
+function blank(){return {v:1,theme:"auto",perDay:5,prog:{},days:{},sess:null,doneDate:"",lastBackup:0,since:Date.now(),push:null,pushHour:21,pushAsked:false};}
 function sanitize(o){
   const s=blank(); if(!o||typeof o!=="object") return s;
   if(["auto","light","dark"].includes(o.theme)) s.theme=o.theme;
@@ -273,6 +283,9 @@ function sanitize(o){
   if(isDate(o.doneDate)) s.doneDate=o.doneDate;
   if(typeof o.lastBackup==="number") s.lastBackup=o.lastBackup;
   if(typeof o.since==="number") s.since=o.since;
+  if(o.push&&typeof o.push==="object"&&/^[0-9a-f-]{36}$/.test(o.push.id||"")) s.push={id:o.push.id,sent:typeof o.push.sent==="string"?o.push.sent:""};
+  if([19,20,21,22].includes(o.pushHour)) s.pushHour=o.pushHour;
+  if(o.pushAsked===true) s.pushAsked=true;
   return s;
 }
 function load(){try{return sanitize(JSON.parse(localStorage.getItem(KEY)||"null"));}catch(e){return blank();}}
@@ -320,6 +333,7 @@ function rToday(){
   let h="";
   const days=(Date.now()-(S.lastBackup||S.since))/864e5;
   if(Object.keys(S.prog).length&&days>=30) h+=`<div class="notice"><div class="grow">最後のバックアップから30日以上たちました。記録を守るために保存しておきましょう。</div><button onclick="backup()">保存</button></div>`;
+  h+=guideCard();
   const ss=S.sess, open=ss&&ss.date===t&&ss.i<ss.ids.length&&(ss.mode==="today"||ss.mode==="more");
   const due=dueList(), nw=newList().slice(0,S.perDay);
   h+=`<div class="hero"><div class="ring"></div>`;
@@ -419,7 +433,7 @@ function rSet(){
   const th=[["auto","自動（iPhoneの設定に合わせる）"],["light","ライト（白）"],["dark","ダーク（黒）"]];
   let h=`<div class="hd">見た目</div><div class="group">`;
   th.forEach(([v,l])=>h+=`<button class="row tap ${S.theme===v?"sel":""}" onclick="setTheme('${v}')"><span class="grow">${l}</span><span class="check">✓</span></button>`);
-  h+=`</div><div class="hd">1日に出す新しい問題</div><div class="group">`;
+  h+=`</div>`+pushSection()+`<div class="hd">1日に出す新しい問題</div><div class="group">`;
   [3,5,10,20].forEach(n=>h+=`<button class="row tap ${S.perDay===n?"sel":""}" onclick="setPer(${n})"><span class="grow">${n}問</span><span class="check">✓</span></button>`);
   h+=`</div><p class="ft">間違えた問題の復習は、この数とは別に出ます。</p>`;
   const lb=S.lastBackup?new Date(S.lastBackup).toLocaleDateString("ja-JP"):"まだありません";
@@ -429,15 +443,106 @@ function rSet(){
   h+=`<div class="hd">このアプリの問題について</div><div class="group"><div class="row" style="font-size:14px;line-height:1.6;color:var(--sub)">${esc(META.about||"")}</div></div>`;
   $("main").innerHTML=h;
 }
+/* ---------- 勉強していない日の通知（サーバー：push-server/） ----------
+   サーバーに送るのは、通知の宛先・「次に通知してよい日付」・通知の時刻だけ。
+   今日もう解いていれば、日付を明日にして送る。文面は sw.js（push-sw.js）が作る */
+const PUSH_URL="https://takken-5min-push.tatsushik0720-maker.workers.dev";
+const VAPID_PUBLIC="BL0k3fAuY4qi5G2tzdC4SQyD7H-f8stzOjEFiIbR_MFxdX15wVaUR0vu4faiUzffc832EFKPpqGtO0ABgLAR2Vk";
+const isStandalone=()=>{try{return matchMedia("(display-mode: standalone)").matches||navigator.standalone===true}catch(e){return false}};
+const pushReady=()=>"serviceWorker" in navigator&&"PushManager" in window&&"Notification" in window;
+function b64uToBytes(s){const b=atob(s.replace(/-/g,"+").replace(/_/g,"/")+"===".slice((s.length+3)%4));return Uint8Array.from(b,c=>c.charCodeAt(0));}
+function withTimeout(p,ms){return Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),ms))]);}
+const nextNotify=()=>S.days[today()]?addDays(today(),1):today();
+async function pushPost(path,body,keepalive){
+  const r=await fetch(PUSH_URL+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),keepalive:!!keepalive});
+  let j={};try{j=await r.json();}catch(e){}
+  return {status:r.status,ok:r.ok,j};
+}
+/* 通知が届いたときに連続日数を書けるよう、IndexedDB にも残す */
+let lastSt="";
+function writeSt(){
+  let last="";for(const d of Object.keys(S.days)) if(d>last) last=d;
+  const st={streak:streak(),last},key=JSON.stringify(st);if(key===lastSt) return;lastSt=key;
+  try{
+    const r=indexedDB.open("takken-5min",1);
+    r.onupgradeneeded=()=>r.result.createObjectStore("kv");
+    r.onsuccess=()=>{const db=r.result;try{const tx=db.transaction("kv","readwrite");tx.objectStore("kv").put(st,"st");tx.oncomplete=tx.onerror=()=>db.close();}catch(e){db.close();}};
+  }catch(e){}
+}
+/* 日付や時刻が変わったときだけサーバーに知らせる */
+let pushBusy=false,pushAgain=false;
+async function syncPush(keepalive){
+  if(!S.push) return;
+  if(pushBusy){pushAgain=true;return;} /* 送っている最中の変更は、終わってからもう一度送る */
+  const next=nextNotify(), key=next+"|"+S.pushHour;if(key===S.push.sent) return;
+  pushBusy=true;
+  try{
+    const r=await pushPost("/schedule",{id:S.push.id,next,hour:S.pushHour},keepalive);
+    if(r.ok){S.push.sent=key;save();}
+    else if(r.status===404){S.push=null;save();if(tab==="set") render();}
+  }catch(e){}
+  pushBusy=false;
+  if(pushAgain){pushAgain=false;await syncPush(keepalive);}
+}
+function afterStudy(){writeSt();syncPush();}
+function pushSection(){
+  let h=`<div class="hd">通知</div><div class="group"><label class="row"><span class="grow">勉強していない日に知らせる</span><input type="checkbox" class="switch" id="pushSw" ${S.push?"checked":""} onchange="togglePush(this.checked,this)"></label>`;
+  if(S.push){
+    [19,20,21,22].forEach(n=>h+=`<button class="row tap ${S.pushHour===n?"sel":""}" onclick="setHour(${n})"><span class="grow">夜${n-12}時（${n}:00）</span><span class="check">✓</span></button>`);
+    h+=`<button class="row tap tint" onclick="pushTest()"><span class="grow">テスト通知を送る</span></button>`;
+  }
+  h+=`</div><p class="ft">${!isStandalone()?"通知は、ホーム画面のアイコンから開いたときに設定できます。":"その日にまだ1問も解いていないときだけ、選んだ時刻に通知が届きます。サーバーに送るのは、通知の宛先と「次に通知してよい日付」と時刻だけで、解いた問題や成績は送りません。"}</p>`;
+  return h;
+}
+function guideCard(){
+  if(!isStandalone()) return `<div class="notice col"><b>ホーム画面に追加して使ってください</b><ol><li>Safari の下にある共有ボタン（□に↑）を押す</li><li>「ホーム画面に追加」→「追加」</li><li>ホーム画面のアイコンから開く</li></ol><div>アイコンから開くと、全画面で使えて、勉強していない日の通知も受け取れます。Safari で解いた記録は、アイコンの方に引き継がれないことがあります。</div></div>`;
+  if(!S.push&&!S.pushAsked&&pushReady()) return `<div class="notice col"><b>勉強していない日に通知しますか？</b><div>その日にまだ解いていないときだけ、夜${S.pushHour-12}時にお知らせします。時刻はあとで設定から変えられます。</div><div class="acts"><button class="sub" onclick="S.pushAsked=true;save();render()">あとで</button><button onclick="S.pushAsked=true;save();togglePush(true,null)">通知をオンにする</button></div></div>`;
+  return "";
+}
+async function togglePush(on,el){
+  const fail=m=>{if(el){el.checked=!on;el.disabled=false;}toast(m);render();};
+  if(!on){
+    if(el) el.disabled=true;
+    try{const reg=await withTimeout(navigator.serviceWorker.ready,5000);const sub=await reg.pushManager.getSubscription();if(sub) await sub.unsubscribe();}catch(e){}
+    try{if(S.push) await pushPost("/unsubscribe",{id:S.push.id});}catch(e){}
+    S.push=null;save();render();toast("通知を止めました");return;
+  }
+  if(!isStandalone()||!pushReady()) return fail("通知は、ホーム画面のアイコンから開いたときに設定できます");
+  /* 許可はタップの直後に聞く（間に待ちが入ると、iPhone が許可の画面を出さない） */
+  let perm="denied";try{perm=await Notification.requestPermission();}catch(e){}
+  if(perm!=="granted") return fail("通知が許可されていません。iPhone の「設定」→「通知」から許可できます");
+  if(el) el.disabled=true;
+  try{
+    const reg=await withTimeout(navigator.serviceWorker.ready,10000);
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub) sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64uToBytes(VAPID_PUBLIC)});
+    const next=nextNotify();
+    const r=await pushPost("/subscribe",{sub:sub.toJSON(),next,hour:S.pushHour,id:S.push?S.push.id:null});
+    if(!r.ok||!r.j.id) throw new Error("subscribe "+r.status);
+    S.push={id:r.j.id,sent:next+"|"+S.pushHour};save();writeSt();render();
+    toast(`勉強していない日の夜${S.pushHour-12}時に通知します`);
+  }catch(e){fail("通知の設定に失敗しました。通信を確かめて、もう一度試してください");}
+}
+async function setHour(n){S.pushHour=n;save();render();await syncPush();if(S.push) toast(`夜${n-12}時に通知します`);}
+async function pushTest(){
+  if(!S.push) return;
+  try{
+    const r=await pushPost("/test",{id:S.push.id});
+    if(r.ok) toast("テスト通知を送りました。数秒で届きます");
+    else if(r.status===429) toast("1分ほど待ってから、もう一度試してください");
+    else if(r.status===404){S.push=null;save();render();toast("通知の設定が切れていました。もう一度オンにしてください");}
+    else toast("送れませんでした（"+r.status+"）");
+  }catch(e){toast("送れませんでした。通信を確かめてください");}
+}
 function setTheme(v){S.theme=v;save();applyTheme();render();}
 function setPer(n){S.perDay=n;save();render();}
 function resetAll(){
   if(!confirm("学習の記録（解いた結果・連続日数）をすべて消します。元に戻せません。よろしいですか？")) return;
-  const keep={theme:S.theme,perDay:S.perDay,lastBackup:S.lastBackup};
-  S=Object.assign(blank(),keep);save();render();toast("記録を消しました");
+  const keep={theme:S.theme,perDay:S.perDay,lastBackup:S.lastBackup,push:S.push,pushHour:S.pushHour,pushAsked:S.pushAsked};
+  S=Object.assign(blank(),keep);if(S.push)S.push.sent="";save();afterStudy();render();toast("記録を消しました");
 }
 async function backup(){
-  const data=JSON.stringify({app:"takken-5min",at:new Date().toISOString(),state:S},null,1);
+  const data=JSON.stringify({app:"takken-5min",at:new Date().toISOString(),state:Object.assign({},S,{push:null})},null,1); /* 通知の id は端末ごとの鍵なので書き出さない */
   const name=`takken-5min-${today()}.json`;
   const file=new File([data],name,{type:"application/json"});
   try{
@@ -453,7 +558,8 @@ $("fileIn").onchange=async e=>{
     if(!o||o.app!=="takken-5min"||!o.state) throw 0;
     const ns=sanitize(o.state);
     if(!confirm(`このバックアップ（解いた問題 ${Object.keys(ns.prog).length}問）で今の記録を置き換えます。よろしいですか？`)) return;
-    S=ns;rescore();save();applyTheme();render();toast("バックアップから戻しました");
+    ns.push=S.push?{id:S.push.id,sent:""}:null;ns.pushAsked=S.pushAsked||ns.pushAsked;ns.pushHour=S.pushHour; /* 通知の設定はこの端末のものを残す */
+    S=ns;rescore();save();applyTheme();afterStudy();render();toast("バックアップから戻しました");
   }catch(err){toast("このファイルは読み込めませんでした");}
 };
 
@@ -518,7 +624,7 @@ function answer(c){
   S.days[t]=(S.days[t]||0)+1;
   s.res.push({id,ok});s.ans=c;
   if(!ok&&!s.re[id]){s.ids.push(id);s.re[id]=1;}
-  save();drawQ();
+  save();drawQ();afterStudy();
   try{navigator.vibrate&&navigator.vibrate(ok?12:[20,40,20]);}catch(e){}
 }
 function drawResult(){
@@ -540,8 +646,8 @@ $("sheetWrap").onclick=e=>{if(e.target.id==="sheetWrap") closeSheet();};
 
 /* 起動 */
 if(S.sess&&S.sess.date!==today()&&(S.sess.mode==="today"||S.sess.mode==="more")){S.sess=null;save();}
-render();
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&$("quiz").hidden) render();});
+render();afterStudy();
+document.addEventListener("visibilitychange",()=>{if(document.hidden){syncPush(true);return;}afterStudy();if($("quiz").hidden) render();});
 </script>
 
 <style>html,body{overscroll-behavior:none}</style>
